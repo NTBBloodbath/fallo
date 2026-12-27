@@ -467,48 +467,28 @@ function Result:try()
 end
 
 ---Create a protected execution context for error propagation
+---
+---The function runs under `pcall`, so an error raised by it (including the one
+---raised by `Result:unwrap()` or `Result:try()` on an `Err`) is turned into an `Err` result.
+---Anything the function yields is passed straight through to the caller's own coroutine.
 ---@generic T
 ---@param fn fun(): T Function to execute in protected mode
 ---@return Result<T> Result of the execution
 function Result.safe(fn)
-   local co = coroutine.create(fn)
+   local returns = { pcall(fn) }
+   local success = table.remove(returns, 1) --[[@as boolean]]
 
-   local function step(...)
-      local returns = { coroutine.resume(co, ...) }
-      local success = table.remove(returns, 1) --[[@as boolean]]
+   ---@cast returns any[]
 
-      ---@cast returns any[]
+   if not success then
+      local err = returns[1]
+      if type(err) == "string" then err = Result.deserialize(err) end
 
-      if not success then
-         local err = returns[1]
-         if type(err) == "string" then err = Result.deserialize(err) end
-
-         if Result.config.traceback then return Result.err(err):with_traceback() end
-         return Result.err(err)
-      end
-
-      if coroutine.status(co) == "dead" then return Result.ok(returns[1] or returns) end
-
-      -- Handle results from the function
-      local result = returns[1]
-      if type(result) == "table" and getmetatable(result) == result_mt then
-         if result:is_err() then
-            -- Preserve structured error metadata
-            local err = result.error
-            if type(err) == "table" and err.stack then
-               -- Append current stack to existing trace
-               local current_trace = debug.traceback("", 2)
-               result.error.stack = err.stack and (err.stack .. "\n" .. current_trace) or current_trace
-            end
-            return result
-         end
-         return step(result:unwrap())
-      end
-
-      return step(_unpack(returns))
+      if Result.config.traceback then return Result.err(err):with_traceback() end
+      return Result.err(err)
    end
 
-   return step()
+   return Result.ok(returns[1] or returns)
 end
 
 return Result
