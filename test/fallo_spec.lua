@@ -608,4 +608,63 @@ describe("Result class", function()
          assert.are.equal(6, res:unwrap())
       end)
    end)
+
+   describe("Result.safe and coroutines #safe-coroutines", function()
+      -- PUC Lua 5.1 cannot yield across a pcall, everything newer (and LuaJIT) can
+      local function can_yield_across_pcall()
+         local probe = coroutine.wrap(function() return pcall(coroutine.yield, "probe") end)
+         return probe() == "probe"
+      end
+
+      it("runs a coroutine created inside the function normally", function()
+         local res = Result.safe(function()
+            local worker = coroutine.create(function(a)
+               local b = coroutine.yield(a + 1)
+               return b * 2
+            end)
+            local _, first = coroutine.resume(worker, 1)
+            local _, second = coroutine.resume(worker, first)
+            return second
+         end)
+
+         assert.is_true(res:is_ok())
+         assert.are.equal(4, res:unwrap())
+      end)
+
+      it("passes a yield through to the enclosing coroutine", function()
+         if not can_yield_across_pcall() then return pending("this Lua cannot yield across pcall") end
+
+         local task = coroutine.wrap(function()
+            return Result.safe(function()
+               local reply = coroutine.yield("waiting")
+               return reply
+            end)
+         end)
+
+         assert.are.equal("waiting", task())
+
+         local res = task("done")
+         assert.is_true(res:is_ok())
+         assert.are.equal("done", res:unwrap())
+      end)
+
+      it("does not treat a yielded Result as the result of the function", function()
+         if not can_yield_across_pcall() then return pending("this Lua cannot yield across pcall") end
+
+         local task = coroutine.wrap(function()
+            return Result.safe(function()
+               coroutine.yield(Result.err("from the scheduler"))
+               return "finished"
+            end)
+         end)
+
+         local yielded = task()
+         assert.is_true(yielded:is_err())
+         assert.are.equal("from the scheduler", yielded.error)
+
+         local res = task()
+         assert.is_true(res:is_ok())
+         assert.are.equal("finished", res:unwrap())
+      end)
+   end)
 end)
